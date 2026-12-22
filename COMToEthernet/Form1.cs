@@ -1,4 +1,3 @@
-using System.Configuration;
 using System.IO.Ports;
 using System.Net;
 using System.Net.Sockets;
@@ -8,8 +7,8 @@ namespace COMToEthernet
 {
     public partial class Form1 : Form
     {
-        Configuration Config;
         SerialPort _serialPort = new SerialPort();
+        Stream? _serialStream;
         TcpListener _tcpListener;
         List<TcpClient> _connectedClients = new List<TcpClient>();
         // Ensures all threads synchronize on this single object
@@ -24,73 +23,46 @@ namespace COMToEthernet
         bool hideApp;
         bool runWhenStart;
         private Task _reconnectTask = Task.CompletedTask;
+        private readonly SynchronizationContext _uiContext;
+        private readonly int _uiThreadId = Environment.CurrentManagedThreadId;
 
         public Form1()
         {
             InitializeComponent();
+            _uiContext = SynchronizationContext.Current!;
             _timer.Elapsed += OnTimedEvent;
             _timer.AutoReset = false;
 
             //Get available port list from PC
             RefreshPortList(_serialPort, cbxCOM);
-
-            //Load configuration from App.config
-            try
-            {
-                // Get the path for the custom configuration file in the %APPDATA% folder
-                string appDataPath = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-                string configPath = Path.Combine(appDataPath, "COMToEthernet", "App.config");
-
-                // Load the configuration settings from the custom configuration file
-                if (File.Exists(configPath))
-                {
-                    ExeConfigurationFileMap configFileMap = new ExeConfigurationFileMap { ExeConfigFilename = configPath };
-                    Config = ConfigurationManager.OpenMappedExeConfiguration(configFileMap, ConfigurationUserLevel.None);
-                }
-                else
-                {
-                    lblStatusContent.Text = "Configuration file not found.";
-                    //Use App.config in Application folder
-                    Config = ConfigurationManager.OpenExeConfiguration(ConfigurationUserLevel.None);
-                }
-
-            }
-            catch (Exception ex)
-            {
-                lblStatusContent.Text = ex.Message;
-                Logger.Log($"[{DateTime.Now.ToString()}] Error loading configuration: {ex.Message}");
-            }
         }
 
         private void Form1_Load(object sender, EventArgs e)
         {
-            if (Config == null)
-            {
-                lblStatusContent.Text = "Configuration could not be loaded. Using defaults.";
-                Logger.Log($"[{DateTime.Now}] Config is null in Form1_Load — skipping settings load.");
-                return;
-            }
-
             try
             {
-                string comPort   = Config.AppSettings.Settings["COMPort"]?.Value   ?? string.Empty;
-                string baudRate  = Config.AppSettings.Settings["BaudRate"]?.Value  ?? "9600";
-                string dataBit   = Config.AppSettings.Settings["DataBit"]?.Value   ?? "8";
-                string parity    = Config.AppSettings.Settings["Parity"]?.Value    ?? "None";
-                string stopBits  = Config.AppSettings.Settings["StopBits"]?.Value  ?? "1";
-                string tcpPort   = Config.AppSettings.Settings["TCPPort"]?.Value   ?? "8000";
+                var settings = ConfigStore.Load();
+                if (settings.Count == 0)
+                    lblStatusContent.Text = "Configuration could not be loaded. Using defaults.";
 
-                if (!bool.TryParse(Config.AppSettings.Settings["HideApp"]?.Value, out hideApp))
+                string comPort = settings.GetValueOrDefault("COMPort") ?? string.Empty;
+                string baudRate = settings.GetValueOrDefault("BaudRate") ?? "9600";
+                string dataBit = settings.GetValueOrDefault("DataBit") ?? "8";
+                string parity = settings.GetValueOrDefault("Parity") ?? "None";
+                string stopBits = settings.GetValueOrDefault("StopBits") ?? "1";
+                string tcpPort = settings.GetValueOrDefault("TCPPort") ?? "8000";
+
+                if (!bool.TryParse(settings.GetValueOrDefault("HideApp"), out hideApp))
                     hideApp = false;
-                if (!bool.TryParse(Config.AppSettings.Settings["RunWhenStart"]?.Value, out runWhenStart))
+                if (!bool.TryParse(settings.GetValueOrDefault("RunWhenStart"), out runWhenStart))
                     runWhenStart = false;
 
-                cbxCOM.Text      = comPort;
+                cbxCOM.Text = comPort;
                 cbxBaudrate.Text = baudRate;
-                cbxDataBit.Text  = dataBit;
-                cbxParity.Text   = parity;
-                cbxStopBit.Text  = stopBits;
-                tbxPort.Text     = tcpPort;
+                cbxDataBit.Text = dataBit;
+                cbxParity.Text = parity;
+                cbxStopBit.Text = stopBits;
+                tbxPort.Text = tcpPort;
 
                 if (runWhenStart) btConnect_Click(sender, e);
                 if (hideApp)
@@ -121,7 +93,7 @@ namespace COMToEthernet
                     _serialPort.DataReceived -= DataReceivedHandler;
                     _serialPort.DataReceived += DataReceivedHandler;
 
-                    _serialPort.Open();
+                    OpenSerialPort();
                     Logger.Log($"[{DateTime.Now}] Serial port {cbxCOM.Text} opened.");
                 }
                 catch (Exception ex)
@@ -147,12 +119,23 @@ namespace COMToEthernet
 
             if (_tcpListener == null || !_listening)
             {
-                _tcpListener = new TcpListener(IPAddress.Any, tcpPort);
-                _tcpListener.Start();
+                try
+                {
+                    _tcpListener = new TcpListener(IPAddress.Any, tcpPort);
+                    _tcpListener.Start();
+                }
+                catch (Exception ex)
+                {
+                    CloseSerialPort();
+                    lblStatusContent.Text = $"[{DateTime.Now}] Error: Cannot start TCP server: {ex.Message}";
+                    Logger.Log($"[{DateTime.Now}] Error: Cannot start TCP server on port {tcpPort}: {ex.Message}");
+                    return;
+                }
                 _listening = true;
                 Logger.Log($"[{DateTime.Now.ToString()}] TCP server started on port {tcpPort}.");
 
-                Task.Run(ListenForClients);
+                TcpListener listener = _tcpListener;
+                Task.Run(() => ListenForClients(listener));
             }
 
             if (_serialPort.IsOpen && _listening)
@@ -166,14 +149,16 @@ namespace COMToEthernet
                     btConnect.Enabled = false;
                     btDisconnect.Enabled = true;
 
-                    Config.AppSettings.Settings["COMPort"].Value = cbxCOM.Text;
-                    Config.AppSettings.Settings["BaudRate"].Value = cbxBaudrate.Text;
-                    Config.AppSettings.Settings["DataBit"].Value = cbxDataBit.Text;
-                    Config.AppSettings.Settings["Parity"].Value = cbxParity.Text;
-                    Config.AppSettings.Settings["StopBits"].Value = cbxStopBit.Text;
-                    Config.AppSettings.Settings["TCPPort"].Value = tbxPort.Text;
-                    Config.Save(ConfigurationSaveMode.Modified);
-                    ConfigurationManager.RefreshSection("appSettings");
+                    var settings = ConfigStore.Load();
+                    settings["COMPort"] = cbxCOM.Text;
+                    settings["BaudRate"] = cbxBaudrate.Text;
+                    settings["DataBit"] = cbxDataBit.Text;
+                    settings["Parity"] = cbxParity.Text;
+                    settings["StopBits"] = cbxStopBit.Text;
+                    settings["TCPPort"] = tbxPort.Text;
+                    settings.TryAdd("RunWhenStart", runWhenStart.ToString());
+                    settings.TryAdd("HideApp", hideApp.ToString());
+                    ConfigStore.Save(settings);
 
                     SafeUI(() =>
                     {
@@ -198,7 +183,7 @@ namespace COMToEthernet
             {
                 _listening = false;
                 _timer.Stop(); // Stop the timer to prevent it firing after disconnect
-                _serialPort.Close();
+                CloseSerialPort();
 
                 // Null-guard: _tcpListener may be null if Connect never fully succeeded
                 _tcpListener?.Stop();
@@ -283,13 +268,14 @@ namespace COMToEthernet
             this.ShowInTaskbar = true;
             this.WindowState = FormWindowState.Normal;
         }
-        public async Task ListenForClients()
+        public async Task ListenForClients(TcpListener listener)
         {
-            try
+            // Stop when disconnected, or when a reconnect has replaced this listener
+            while (_listening && listener == _tcpListener)
             {
-                while (_listening)
+                try
                 {
-                    TcpClient client = await _tcpListener.AcceptTcpClientAsync(); //Wait for a client to connect
+                    TcpClient client = await listener.AcceptTcpClientAsync(); //Wait for a client to connect
                     lock (_clientsLock)
                     {
                         _connectedClients.Add(client);
@@ -302,33 +288,25 @@ namespace COMToEthernet
 
                     _ = Task.Run(() => HandleClient(client));
                 }
-            }
-            catch (SocketException ex)
-            {
-                // If we stopped intentionally, this exception is expected — not a real error
-                if (!_listening) return;
-                SafeUI(() =>
+                catch (Exception ex)
                 {
-                    lblStatusContent.Text = $"[{DateTime.Now.ToString()}] Error SocketException: {ex.Message}";
-                    Logger.Log($"[{DateTime.Now.ToString()}] Error SocketException: {ex.Message}");
-                });
-            }
-            catch (Exception ex)
-            {
-                // If we stopped intentionally, this exception is expected — not a real error
-                if (!_listening) return;
-                SafeUI(() =>
-                {
-                    lblStatusContent.Text = $"[{DateTime.Now.ToString()}] Error ListenForClients failed: {ex.Message}";
-                    Logger.Log($"[{DateTime.Now.ToString()}] Error ListenForClients failed: {ex.Message}");
-                });
+                    // If we stopped intentionally, this exception is expected — not a real error
+                    if (!_listening || listener != _tcpListener) return;
+                    Logger.Log($"[{DateTime.Now}] Error ListenForClients: {ex.Message}");
+                    SafeUI(() =>
+                    {
+                        lblStatusContent.Text = $"[{DateTime.Now}] Error ListenForClients: {ex.Message}";
+                    });
+                    // One failed accept must not take the TCP server down — keep listening
+                    await Task.Delay(1000);
+                }
             }
         }
         public async Task HandleClient(TcpClient client)
         {
-            using (NetworkStream stream = client.GetStream())
+            try
             {
-                try
+                using (NetworkStream stream = client.GetStream())
                 {
                     SafeUI(() =>
                     {
@@ -388,10 +366,12 @@ namespace COMToEthernet
                         }
                     }
                 }
-                catch (Exception ex)
+            }
+            catch (Exception ex)
+            {
+                // If we stopped intentionally, the ReadAsync abort is expected — not a real error
+                if (_listening)
                 {
-                    // If we stopped intentionally, the ReadAsync abort is expected — not a real error
-                    if (!_listening) return;
                     SafeUI(() =>
                     {
                         lblStatusContent.Text = $"[{DateTime.Now.ToString()}] Error: {ex.Message}";
@@ -536,14 +516,12 @@ namespace COMToEthernet
                 try
                 {
                     await Task.Delay(5000); // Wait for 5 seconds
-                                            // Check if object was disposed
-                    if (_serialPort == null)
+                    lock (_serialPortWriteLock)
                     {
-                        Logger.Log("SerialPort was disposed, cannot reconnect");
-                        return;
+                        // Disconnected by the user, or already reconnected by another client
+                        if (!_listening || _serialPort.IsOpen) return;
+                        OpenSerialPort();
                     }
-
-                    _serialPort.Open();
                     if (_serialPort.IsOpen)
                     {
                         SafeUI(() =>
@@ -579,25 +557,66 @@ namespace COMToEthernet
             });
         }
 
+        private void OpenSerialPort()
+        {
+            lock (_serialPortWriteLock)
+            {
+                CloseSerialPort();
+                _serialPort.Open();
+                _serialStream = _serialPort.BaseStream;
+            }
+        }
+
+        private void CloseSerialPort()
+        {
+            lock (_serialPortWriteLock)
+            {
+                try
+                {
+                    _serialPort.Close();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Log($"[{DateTime.Now}] Error closing serial port: {ex.Message}");
+                }
+
+                // SerialPort.Close() does nothing once the device is unplugged (IsOpen is already false).
+                // The abandoned stream keeps the port locked and can throw on the finalizer thread, which kills the process.
+                try
+                {
+                    _serialStream?.Close();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Log($"[{DateTime.Now}] Error closing serial stream: {ex.Message}");
+                }
+                _serialStream = null;
+            }
+        }
+
         private void SafeUI(Action action)
         {
             if (IsDisposed)
                 return;
 
-            if (InvokeRequired)
-            {
-                try
-                {
-                    BeginInvoke(action);
-                }
-                catch
-                {
-                    // Swallow
-                }
-            }
-            else
+            // Do not use InvokeRequired here: while the window handle is being recreated (ShowInTaskbar changes),
+            // it can create the handle on the background thread and throw, which kills the process
+            if (Environment.CurrentManagedThreadId == _uiThreadId)
             {
                 action();
+                return;
+            }
+
+            try
+            {
+                _uiContext.Post(_ =>
+                {
+                    if (!IsDisposed) action();
+                }, null);
+            }
+            catch
+            {
+                // The UI thread is shutting down
             }
         }
         private void timer1_Tick(object sender, EventArgs e)
@@ -609,5 +628,9 @@ namespace COMToEthernet
             //Logger.Log($"[{DateTime.Now.ToString()}] Clearing text boxes to release memory");
         }
 
+        private void label10_Click(object sender, EventArgs e)
+        {
+
+        }
     }
 }
