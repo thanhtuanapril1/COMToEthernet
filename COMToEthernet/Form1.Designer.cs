@@ -355,7 +355,8 @@
             label10.Name = "label10";
             label10.Size = new Size(30, 12);
             label10.TabIndex = 20;
-            label10.Text = "V1.0.8";
+            label10.Text = "V1.0.9";
+            label10.Click += label10_Click;
             // 
             // Form1
             // 
