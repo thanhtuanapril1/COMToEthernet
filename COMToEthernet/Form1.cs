@@ -22,7 +22,6 @@ namespace COMToEthernet
         bool _listening;
         bool hideApp;
         bool runWhenStart;
-        private Task _reconnectTask = Task.CompletedTask;
         private readonly SynchronizationContext _uiContext;
         private readonly int _uiThreadId = Environment.CurrentManagedThreadId;
 
@@ -64,7 +63,7 @@ namespace COMToEthernet
                 cbxStopBit.Text = stopBits;
                 tbxPort.Text = tcpPort;
 
-                if (runWhenStart) btConnect_Click(sender, e);
+                if (runWhenStart) Connect(waitForCom: true);
                 if (hideApp)
                 {
                     this.ShowInTaskbar = false;
@@ -79,6 +78,22 @@ namespace COMToEthernet
         }
         private void btConnect_Click(object sender, EventArgs e)
         {
+            Connect(waitForCom: false);
+        }
+        // waitForCom: start even if the COM port cannot be opened yet, MonitorSerialPort keeps retrying
+        private void Connect(bool waitForCom)
+        {
+            // Validate before opening the COM port, otherwise it stays open with the old settings
+            if (!int.TryParse(tbxPort.Text, out int tcpPort))
+            {
+                SafeUI(() =>
+                {
+                    lblStatusContent.Text = "[" + DateTime.Now.ToString() + "]" + "Invalid port number.";
+                });
+                Logger.Log($"[{DateTime.Now.ToString()}] Error: Invalid port number.");
+                return;
+            }
+
             if (!_serialPort.IsOpen)
             {
                 try
@@ -92,9 +107,6 @@ namespace COMToEthernet
                     // Unsubscribe first to prevent duplicate handlers on reconnect
                     _serialPort.DataReceived -= DataReceivedHandler;
                     _serialPort.DataReceived += DataReceivedHandler;
-
-                    OpenSerialPort();
-                    Logger.Log($"[{DateTime.Now}] Serial port {cbxCOM.Text} opened.");
                 }
                 catch (Exception ex)
                 {
@@ -102,19 +114,21 @@ namespace COMToEthernet
                     {
                         lblStatusContent.Text = $"[{DateTime.Now.ToString()}] Error: {ex.Message}";
                     });
-                    Logger.Log($"[{DateTime.Now.ToString()}] Error loading configuration: {ex.Message}");
+                    Logger.Log($"[{DateTime.Now.ToString()}] Error: Invalid COM settings: {ex.Message}");
                     return;
                 }
-            }
 
-            if (!int.TryParse(tbxPort.Text, out int tcpPort))
-            {
-                SafeUI(() =>
+                try
                 {
-                    lblStatusContent.Text = "[" + DateTime.Now.ToString() + "]" + "Invalid port number.";
-                });
-                Logger.Log($"[{DateTime.Now.ToString()}] Error: Invalid port number.");
-                return;
+                    OpenSerialPort();
+                    Logger.Log($"[{DateTime.Now}] Serial port {cbxCOM.Text} opened.");
+                }
+                catch (Exception ex)
+                {
+                    lblStatusContent.Text = $"[{DateTime.Now}] Error: {ex.Message}";
+                    Logger.Log($"[{DateTime.Now}] Error opening serial port {cbxCOM.Text}: {ex.Message}");
+                    if (!waitForCom) return;
+                }
             }
 
             if (_tcpListener == null || !_listening)
@@ -136,13 +150,14 @@ namespace COMToEthernet
 
                 TcpListener listener = _tcpListener;
                 Task.Run(() => ListenForClients(listener));
+                Task.Run(() => MonitorSerialPort(listener));
             }
 
-            if (_serialPort.IsOpen && _listening)
+            if (_listening)
             {
                 try
                 {
-                    lblCOMStatus.Text = "Connected";
+                    lblCOMStatus.Text = _serialPort.IsOpen ? "Connected" : "Disconnected";
                     lblClients.Text = "Clients: " + _connectedClients.Count.ToString();
                     panel1.Enabled = false;
                     panel2.Enabled = false;
@@ -357,13 +372,6 @@ namespace COMToEthernet
                                 });
                             }
                         }
-                        else
-                        {
-                            if (_reconnectTask.IsCompleted)
-                            {
-                                _reconnectTask = TryReconnectSerialPort();
-                            }
-                        }
                     }
                 }
             }
@@ -508,53 +516,61 @@ namespace COMToEthernet
                 );
             }
         }
-        private async Task TryReconnectSerialPort()
+        private async Task MonitorSerialPort(TcpListener listener)
         {
-            int retryAttempts = 2; // Number of attempts
-            while (retryAttempts > 0)
+            string? lastError = null;
+            while (true)
             {
+                await Task.Delay(5000);
                 try
                 {
-                    await Task.Delay(5000); // Wait for 5 seconds
                     lock (_serialPortWriteLock)
                     {
-                        // Disconnected by the user, or already reconnected by another client
-                        if (!_listening || _serialPort.IsOpen) return;
+                        // Disconnected by the user, or a reconnect has started its own monitor
+                        if (!_listening || listener != _tcpListener) return;
+                        if (IsSerialPortAlive()) continue;
                         OpenSerialPort();
                     }
-                    if (_serialPort.IsOpen)
+
+                    lastError = null;
+                    Logger.Log($"[{DateTime.Now}] Successfully reconnected to COM port");
+                    SafeUI(() =>
                     {
-                        SafeUI(() =>
-                        {
-                            lblCOMStatus.Text = "Reconnected";
-                            lblStatusContent.Text = $"[{DateTime.Now}] Successfully reconnected to COM port";
-                            Logger.Log($"[{DateTime.Now.ToString()}] Successfully reconnected to COM port");
-                        });
-                        return;
-                    }
-                }
-                catch (ObjectDisposedException)
-                {
-                    Logger.Log("SerialPort disposed during reconnection attempt");
-                    return; // Exit gracefully
+                        if (!_listening) return;
+                        lblCOMStatus.Text = "Reconnected";
+                        lblStatusContent.Text = $"[{DateTime.Now}] Successfully reconnected to COM port";
+                    });
                 }
                 catch (Exception ex)
                 {
+                    // Retries never stop, so log each distinct error only once
+                    if (ex.Message != lastError)
+                        Logger.Log($"[{DateTime.Now}] Error: COM port unavailable, retrying every 5 seconds: {ex.Message}");
+                    lastError = ex.Message;
                     SafeUI(() =>
                     {
-                        lblStatusContent.Text = $"[{DateTime.Now}] Reconnection attempt failed: {ex.Message}";
-                        Logger.Log($"[{DateTime.Now.ToString()}] Error: Reconnection attempt failed: {ex.Message}");
+                        if (!_listening) return;
+                        lblCOMStatus.Text = "Disconnected";
+                        lblStatusContent.Text = $"[{DateTime.Now}] COM port unavailable, retrying: {ex.Message}";
                     });
                 }
-                retryAttempts--;
             }
+        }
 
-            SafeUI(() =>
+        private bool IsSerialPortAlive()
+        {
+            if (!_serialPort.IsOpen) return false;
+            try
             {
-                lblCOMStatus.Text = "Disconnected";
-                lblStatusContent.Text = $"[{DateTime.Now}] Could not reconnect to COM port after several attempts";
-                Logger.Log($"[{DateTime.Now.ToString()}] Error: Could not reconnect to COM port after several attempts");
-            });
+                // IsOpen can stay true after the device is unplugged; querying the driver fails in that case
+                _ = _serialPort.BytesToRead;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Log($"[{DateTime.Now}] COM port lost: {ex.Message}");
+                return false;
+            }
         }
 
         private void OpenSerialPort()
@@ -591,6 +607,12 @@ namespace COMToEthernet
                     Logger.Log($"[{DateTime.Now}] Error closing serial stream: {ex.Message}");
                 }
                 _serialStream = null;
+
+                // Drop a partially received message so it is not prepended to the first one after reopening
+                lock (_bufferLock)
+                {
+                    _buffer.Clear();
+                }
             }
         }
 
