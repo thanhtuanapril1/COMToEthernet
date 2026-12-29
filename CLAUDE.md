@@ -10,3 +10,27 @@ Chỉ sửa `COMToEthernet/App.config` là chưa đủ. Khi nâng cấp, bộ c�
 4. Kiểm thử với một file `App.config` cũ chưa có key mới: app chạy bằng giá trị mặc định, sau khi Connect thì key mới được thêm vào và các giá trị cũ không đổi.
 
 Mẫu để làm theo: `FrameTimeout` và `ResponseTimeout`.
+
+## Tăng phiên bản khi phát hành
+
+Không sửa tay số phiên bản. Mở terminal ở thư mục gốc project và chạy một trong hai lệnh:
+
+Tự tăng số cuối (ví dụ 1.0.10 → 1.0.11):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\set-version.ps1
+```
+
+Đặt số cụ thể (phải cao hơn bản hiện tại):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\set-version.ps1 1.1.0
+```
+
+Sau đó:
+
+1. Nếu Visual Studio đang mở và hỏi, chọn **Reload**.
+2. Build lại project bộ cài `COMToEthernetIns` trong Visual Studio.
+3. Commit.
+
+Script cập nhật `Version` trong csproj cùng `ProductVersion`, `ProductCode` và `PackageCode` của bộ cài. Nhãn phiên bản trên form tự lấy theo `Version`. File exe/dll phải tăng phiên bản cùng bộ cài, nếu không Windows Installer có thể giữ lại file cũ khi nâng cấp.

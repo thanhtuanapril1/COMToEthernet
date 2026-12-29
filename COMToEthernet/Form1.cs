@@ -32,6 +32,7 @@ namespace COMToEthernet
         public Form1()
         {
             InitializeComponent();
+            label10.Text = $"V{typeof(Form1).Assembly.GetName().Version!.ToString(3)}";
             _uiContext = SynchronizationContext.Current!;
             _timer.Elapsed += OnTimedEvent;
             _timer.AutoReset = false;

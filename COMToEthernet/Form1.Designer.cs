@@ -358,11 +358,11 @@
             // 
             label10.AutoSize = true;
             label10.Font = new Font("Segoe UI", 7F);
-            label10.Location = new Point(668, 294);
+            label10.Location = new Point(660, 294);
             label10.Name = "label10";
             label10.Size = new Size(30, 12);
             label10.TabIndex = 20;
-            label10.Text = "V1.0.9";
+            label10.Text = "Version";
             label10.Click += label10_Click;
             // 
             // contextMenuStrip1
