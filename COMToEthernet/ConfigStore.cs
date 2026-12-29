@@ -90,6 +90,10 @@ namespace COMToEthernet
                 // Force the data onto the disk before the rename, otherwise a power loss can leave an empty file behind
                 stream.Flush(true);
             }
+            // Keep the creation date: Windows Installer only leaves App.config alone during an upgrade
+            // when the file was modified after it was created
+            if (File.Exists(path))
+                File.SetCreationTimeUtc(tempPath, File.GetCreationTimeUtc(path));
             File.Move(tempPath, path, true);
         }
 

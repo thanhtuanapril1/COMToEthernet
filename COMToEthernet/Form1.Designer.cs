@@ -61,10 +61,16 @@
             pictureBox1 = new PictureBox();
             timer1 = new System.Windows.Forms.Timer(components);
             label10 = new Label();
+            contextMenuStrip1 = new ContextMenuStrip(components);
+            mnuOpen = new ToolStripMenuItem();
+            mnuExit = new ToolStripMenuItem();
+            chkRunWhenStart = new CheckBox();
+            chkHideApp = new CheckBox();
             panel1.SuspendLayout();
             panel2.SuspendLayout();
             panel3.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)pictureBox1).BeginInit();
+            contextMenuStrip1.SuspendLayout();
             SuspendLayout();
             // 
             // panel1
@@ -88,7 +94,7 @@
             // cbxStopBit
             // 
             cbxStopBit.FormattingEnabled = true;
-            cbxStopBit.Items.AddRange(new object[] { "0", "1", "1.5", "2" });
+            cbxStopBit.Items.AddRange(new object[] { "1", "1.5", "2" });
             cbxStopBit.Location = new Point(15, 225);
             cbxStopBit.Name = "cbxStopBit";
             cbxStopBit.Size = new Size(121, 23);
@@ -217,6 +223,7 @@
             // 
             // notifyIcon1
             // 
+            notifyIcon1.ContextMenuStrip = contextMenuStrip1;
             notifyIcon1.Icon = (Icon)resources.GetObject("notifyIcon1.Icon");
             notifyIcon1.Text = "COMToEthernet";
             notifyIcon1.Visible = true;
@@ -334,7 +341,7 @@
             // pictureBox1
             // 
             pictureBox1.Image = Properties.Resources.PigIconRemoveBg;
-            pictureBox1.Location = new Point(223, 95);
+            pictureBox1.Location = new Point(223, 83);
             pictureBox1.Name = "pictureBox1";
             pictureBox1.Size = new Size(71, 73);
             pictureBox1.SizeMode = PictureBoxSizeMode.Zoom;
@@ -358,11 +365,55 @@
             label10.Text = "V1.0.9";
             label10.Click += label10_Click;
             // 
+            // contextMenuStrip1
+            // 
+            contextMenuStrip1.Items.AddRange(new ToolStripItem[] { mnuOpen, mnuExit });
+            contextMenuStrip1.Name = "contextMenuStrip1";
+            contextMenuStrip1.Size = new Size(104, 48);
+            // 
+            // mnuOpen
+            // 
+            mnuOpen.Name = "mnuOpen";
+            mnuOpen.Size = new Size(103, 22);
+            mnuOpen.Text = "Open";
+            mnuOpen.Click += mnuOpen_Click;
+            // 
+            // mnuExit
+            // 
+            mnuExit.Name = "mnuExit";
+            mnuExit.Size = new Size(103, 22);
+            mnuExit.Text = "Exit";
+            mnuExit.Click += mnuExit_Click;
+            // 
+            // chkRunWhenStart
+            // 
+            chkRunWhenStart.AutoSize = true;
+            chkRunWhenStart.Location = new Point(206, 163);
+            chkRunWhenStart.Name = "chkRunWhenStart";
+            chkRunWhenStart.Size = new Size(110, 19);
+            chkRunWhenStart.TabIndex = 21;
+            chkRunWhenStart.Text = "Auto connect";
+            chkRunWhenStart.UseVisualStyleBackColor = true;
+            chkRunWhenStart.Click += chkStartup_Click;
+            // 
+            // chkHideApp
+            // 
+            chkHideApp.AutoSize = true;
+            chkHideApp.Location = new Point(206, 184);
+            chkHideApp.Name = "chkHideApp";
+            chkHideApp.Size = new Size(110, 19);
+            chkHideApp.TabIndex = 22;
+            chkHideApp.Text = "Start hidden";
+            chkHideApp.UseVisualStyleBackColor = true;
+            chkHideApp.Click += chkStartup_Click;
+            // 
             // Form1
             // 
             AutoScaleDimensions = new SizeF(7F, 15F);
             AutoScaleMode = AutoScaleMode.Font;
             ClientSize = new Size(705, 312);
+            Controls.Add(chkHideApp);
+            Controls.Add(chkRunWhenStart);
             Controls.Add(label10);
             Controls.Add(pictureBox1);
             Controls.Add(panel3);
@@ -386,6 +437,7 @@
             panel3.ResumeLayout(false);
             panel3.PerformLayout();
             ((System.ComponentModel.ISupportInitialize)pictureBox1).EndInit();
+            contextMenuStrip1.ResumeLayout(false);
             ResumeLayout(false);
             PerformLayout();
         }
@@ -423,5 +475,10 @@
         private PictureBox pictureBox1;
         private System.Windows.Forms.Timer timer1;
         private Label label10;
+        private ContextMenuStrip contextMenuStrip1;
+        private ToolStripMenuItem mnuOpen;
+        private ToolStripMenuItem mnuExit;
+        private CheckBox chkRunWhenStart;
+        private CheckBox chkHideApp;
     }
 }

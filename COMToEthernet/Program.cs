@@ -10,6 +10,14 @@ namespace COMToEthernet
         [STAThread]
         static void Main()
         {
+            // Only one instance per user session: a second start just shows the window of the first one
+            using var showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, "COMToEthernet.ShowWindow", out bool isFirstInstance);
+            if (!isFirstInstance)
+            {
+                showWindow.Set();
+                return;
+            }
+
             // Standard Windows Forms initialization
             ApplicationConfiguration.Initialize();
 
@@ -32,7 +40,10 @@ namespace COMToEthernet
             // ---------------------------------------
 
             // Start the main form
-            Application.Run(new Form1());
+            Logger.DeleteOldLogs(365);
+            var form = new Form1();
+            ThreadPool.RegisterWaitForSingleObject(showWindow, (_, _) => form.ShowWindow(), null, Timeout.Infinite, false);
+            Application.Run(form);
         }
     }
 }

@@ -17,8 +17,13 @@ namespace COMToEthernet
                 "Odd" => Parity.Odd,
                 "Even" => Parity.Even,
                 "Mark" => Parity.Mark,
-                _ => Parity.Space
+                "Space" => Parity.Space,
+                _ => throw new ArgumentException($"Invalid parity: '{parity}'")
             };
+        }
+        public static int GetMilliseconds(string? value, int defaultValue)
+        {
+            return int.TryParse(value, out int result) && result > 0 ? result : defaultValue;
         }
         public static StopBits GetStopBits(string stopBits)
         {

@@ -9,16 +9,32 @@ namespace COMToEthernet
     public static class Logger
     {
         private static readonly object _fileLock = new object();
+        private static readonly string logDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "COMToEthernet"
+        );
+
+        public static void DeleteOldLogs(int days)
+        {
+            try
+            {
+                Directory.CreateDirectory(logDirectory);
+                foreach (string file in Directory.GetFiles(logDirectory, "log_*.txt"))
+                {
+                    if (File.GetLastWriteTime(file) < DateTime.Now.AddDays(-days))
+                        File.Delete(file);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"Cannot delete old logs: {ex.Message}");
+            }
+        }
 
         public static void Log(string message)
         {
             try
             {
-                // Build folder and filename
-                string logDirectory = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "COMToEthernet"
-                );
                 Directory.CreateDirectory(logDirectory);
 
                 string timestamp = DateTime.Now.ToString("yyyyMMdd");

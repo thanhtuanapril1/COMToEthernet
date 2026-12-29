@@ -18,10 +18,14 @@ namespace COMToEthernet
         private readonly object _bufferLock = new object();
         // Ensures only one TCP client writes to the serial port at a time (Modbus RTU is half-duplex)
         private readonly object _serialPortWriteLock = new object();
-        System.Timers.Timer _timer = new System.Timers.Timer(50); // Adjust interval as needed
+        System.Timers.Timer _timer = new System.Timers.Timer(); // Interval comes from the FrameTimeout setting
+        // Lets one client at a time talk to the device. _requestClient and _requestTime are guarded by _clientsLock
+        private readonly SemaphoreSlim _requestLock = new SemaphoreSlim(1, 1);
+        private TcpClient? _requestClient;
+        private long _requestTime;
+        private TaskCompletionSource? _responseReceived;
+        private int _responseTimeout;
         bool _listening;
-        bool hideApp;
-        bool runWhenStart;
         private readonly SynchronizationContext _uiContext;
         private readonly int _uiThreadId = Environment.CurrentManagedThreadId;
 
@@ -51,10 +55,10 @@ namespace COMToEthernet
                 string stopBits = settings.GetValueOrDefault("StopBits") ?? "1";
                 string tcpPort = settings.GetValueOrDefault("TCPPort") ?? "8000";
 
-                if (!bool.TryParse(settings.GetValueOrDefault("HideApp"), out hideApp))
-                    hideApp = false;
-                if (!bool.TryParse(settings.GetValueOrDefault("RunWhenStart"), out runWhenStart))
-                    runWhenStart = false;
+                bool.TryParse(settings.GetValueOrDefault("HideApp"), out bool hideApp);
+                bool.TryParse(settings.GetValueOrDefault("RunWhenStart"), out bool runWhenStart);
+                chkHideApp.Checked = hideApp;
+                chkRunWhenStart.Checked = runWhenStart;
 
                 cbxCOM.Text = comPort;
                 cbxBaudrate.Text = baudRate;
@@ -93,6 +97,11 @@ namespace COMToEthernet
                 Logger.Log($"[{DateTime.Now.ToString()}] Error: Invalid port number.");
                 return;
             }
+
+            var settings = ConfigStore.Load();
+            int frameTimeout = MyHelper.GetMilliseconds(settings.GetValueOrDefault("FrameTimeout"), 20);
+            _timer.Interval = frameTimeout;
+            _responseTimeout = MyHelper.GetMilliseconds(settings.GetValueOrDefault("ResponseTimeout"), 1000);
 
             if (!_serialPort.IsOpen)
             {
@@ -164,15 +173,16 @@ namespace COMToEthernet
                     btConnect.Enabled = false;
                     btDisconnect.Enabled = true;
 
-                    var settings = ConfigStore.Load();
                     settings["COMPort"] = cbxCOM.Text;
                     settings["BaudRate"] = cbxBaudrate.Text;
                     settings["DataBit"] = cbxDataBit.Text;
                     settings["Parity"] = cbxParity.Text;
                     settings["StopBits"] = cbxStopBit.Text;
                     settings["TCPPort"] = tbxPort.Text;
-                    settings.TryAdd("RunWhenStart", runWhenStart.ToString());
-                    settings.TryAdd("HideApp", hideApp.ToString());
+                    settings.TryAdd("RunWhenStart", chkRunWhenStart.Checked.ToString());
+                    settings.TryAdd("HideApp", chkHideApp.Checked.ToString());
+                    settings["FrameTimeout"] = frameTimeout.ToString();
+                    settings["ResponseTimeout"] = _responseTimeout.ToString();
                     ConfigStore.Save(settings);
 
                     SafeUI(() =>
@@ -209,6 +219,7 @@ namespace COMToEthernet
                 {
                     clientsToClose = _connectedClients.ToList();
                     _connectedClients.Clear();
+                    _requestClient = null;
                 }
 
                 foreach (var client in clientsToClose)
@@ -279,9 +290,42 @@ namespace COMToEthernet
         }
         private void notifyIcon1_MouseDoubleClick(object sender, MouseEventArgs e)
         {
-            this.Show();
-            this.ShowInTaskbar = true;
-            this.WindowState = FormWindowState.Normal;
+            ShowWindow();
+        }
+        private void mnuOpen_Click(object sender, EventArgs e)
+        {
+            ShowWindow();
+        }
+        private void mnuExit_Click(object sender, EventArgs e)
+        {
+            if (_listening) btDisconnect_Click(sender, e);
+            Application.Exit();
+        }
+        private void chkStartup_Click(object sender, EventArgs e)
+        {
+            try
+            {
+                var settings = ConfigStore.Load();
+                settings["RunWhenStart"] = chkRunWhenStart.Checked.ToString();
+                settings["HideApp"] = chkHideApp.Checked.ToString();
+                ConfigStore.Save(settings);
+                lblSaveStatus.Text = "Save successful.";
+            }
+            catch (Exception ex)
+            {
+                lblSaveStatus.Text = $"[{DateTime.Now}] Error: {ex.Message}";
+                Logger.Log($"[{DateTime.Now}] Error saving startup options: {ex.Message}");
+            }
+        }
+        public void ShowWindow()
+        {
+            SafeUI(() =>
+            {
+                this.Show();
+                this.ShowInTaskbar = true;
+                this.WindowState = FormWindowState.Normal;
+                this.Activate();
+            });
         }
         public async Task ListenForClients(TcpListener listener)
         {
@@ -353,25 +397,7 @@ namespace COMToEthernet
                         // Log received TCP data
                         //Logger.Log($"TCP Received: {data}");
 
-                        if (_serialPort != null && _serialPort.IsOpen)
-                        {
-                            try
-                            {
-                                // Lock so multiple TCP clients cannot interleave bytes on the RS-485 bus
-                                lock (_serialPortWriteLock)
-                                {
-                                    _serialPort.Write(buffer, 0, bytesRead);
-                                }
-                            }
-                            catch (Exception writeEx)
-                            {
-                                SafeUI(() =>
-                                {
-                                    lblStatusContent.Text = $"[{DateTime.Now}] COM write error: {writeEx.Message}";
-                                    Logger.Log($"[{DateTime.Now}] COM write error: {writeEx.Message}");
-                                });
-                            }
-                        }
+                        await SendRequest(client, buffer, bytesRead);
                     }
                 }
             }
@@ -395,6 +421,49 @@ namespace COMToEthernet
             }
             client.Close();
             SafeUI(() => lblClients.Text = "Clients: " + _connectedClients.Count);
+        }
+        private async Task SendRequest(TcpClient client, byte[] data, int count)
+        {
+            await _requestLock.WaitAsync();
+            try
+            {
+                var response = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                bool otherClients;
+                lock (_serialPortWriteLock)
+                {
+                    if (!_serialPort.IsOpen) return;
+
+                    lock (_clientsLock)
+                    {
+                        _requestClient = client;
+                        _requestTime = Environment.TickCount64;
+                        _responseReceived = response;
+                        otherClients = _connectedClients.Count > 1;
+                    }
+                    _serialPort.Write(data, 0, count);
+                    lock (_clientsLock)
+                    {
+                        // The device only starts to answer once the whole request has been sent
+                        _requestTime = Environment.TickCount64;
+                    }
+                }
+
+                // Hold back the other clients until the device has answered this one. A single client is never delayed
+                if (otherClients)
+                    await Task.WhenAny(response.Task, Task.Delay(_responseTimeout));
+            }
+            catch (Exception ex)
+            {
+                SafeUI(() =>
+                {
+                    lblStatusContent.Text = $"[{DateTime.Now}] COM write error: {ex.Message}";
+                    Logger.Log($"[{DateTime.Now}] COM write error: {ex.Message}");
+                });
+            }
+            finally
+            {
+                _requestLock.Release();
+            }
         }
         public void DataReceivedHandler(object sender, SerialDataReceivedEventArgs e)
         {
@@ -467,6 +536,11 @@ namespace COMToEthernet
                         {
                             // Create a copy so you can iterate outside the lock
                             clientsCopy = _connectedClients.ToList();
+
+                            // A reply goes only to the client that asked. Data the device sends on its own goes to everyone
+                            if (_requestClient != null && Environment.TickCount64 - _requestTime <= _responseTimeout)
+                                clientsCopy.RemoveAll(c => c != _requestClient);
+                            _responseReceived?.TrySetResult();
                         }
                         foreach (var client in clientsCopy)
                         {
