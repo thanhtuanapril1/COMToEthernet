@@ -11,7 +11,18 @@ namespace COMToEthernet
         static void Main()
         {
             // Only one instance per user session: a second start just shows the window of the first one
-            using var showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, "COMToEthernet.ShowWindow", out bool isFirstInstance);
+            EventWaitHandle showWindow;
+            bool isFirstInstance;
+            try
+            {
+                showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, "COMToEthernet.ShowWindow", out isFirstInstance);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // The first instance runs as administrator
+                MessageBox.Show("COMToEthernet is already running as administrator.", "COMToEthernet");
+                return;
+            }
             if (!isFirstInstance)
             {
                 showWindow.Set();

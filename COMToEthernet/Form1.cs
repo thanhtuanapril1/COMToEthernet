@@ -26,6 +26,10 @@ namespace COMToEthernet
         private TaskCompletionSource? _responseReceived;
         private int _responseTimeout;
         bool _listening;
+        // Waiting for the TCP port at startup, see RetryStart
+        bool _startPending;
+        // Display updates queued for the UI thread, see AppendLog
+        private int _pendingLogLines;
         private readonly SynchronizationContext _uiContext;
         private readonly int _uiThreadId = Environment.CurrentManagedThreadId;
 
@@ -88,6 +92,8 @@ namespace COMToEthernet
         // waitForCom: start even if the COM port cannot be opened yet, MonitorSerialPort keeps retrying
         private void Connect(bool waitForCom)
         {
+            _startPending = false;
+
             // Validate before opening the COM port, otherwise it stays open with the old settings
             if (!int.TryParse(tbxPort.Text, out int tcpPort))
             {
@@ -153,6 +159,15 @@ namespace COMToEthernet
                     CloseSerialPort();
                     lblStatusContent.Text = $"[{DateTime.Now}] Error: Cannot start TCP server: {ex.Message}";
                     Logger.Log($"[{DateTime.Now}] Error: Cannot start TCP server on port {tcpPort}: {ex.Message}");
+                    if (waitForCom)
+                    {
+                        _startPending = true;
+                        panel1.Enabled = false;
+                        panel2.Enabled = false;
+                        btConnect.Enabled = false;
+                        btDisconnect.Enabled = true;
+                        _ = RetryStart(tcpPort);
+                    }
                     return;
                 }
                 _listening = true;
@@ -203,10 +218,31 @@ namespace COMToEthernet
 
             }
         }
+        // The TCP port was in use at startup: wait until it is free, then start as usual
+        private async Task RetryStart(int tcpPort)
+        {
+            while (_startPending)
+            {
+                await Task.Delay(5000);
+                try
+                {
+                    var probe = new TcpListener(IPAddress.Any, tcpPort);
+                    probe.Start();
+                    probe.Stop();
+                }
+                catch (SocketException)
+                {
+                    continue;
+                }
+                if (_startPending) Connect(waitForCom: true);
+                return;
+            }
+        }
         private void btDisconnect_Click(object sender, EventArgs e)
         {
             try
             {
+                _startPending = false;
                 _listening = false;
                 _timer.Stop(); // Stop the timer to prevent it firing after disconnect
                 CloseSerialPort();
@@ -299,7 +335,7 @@ namespace COMToEthernet
         }
         private void mnuExit_Click(object sender, EventArgs e)
         {
-            if (_listening) btDisconnect_Click(sender, e);
+            if (_listening || _startPending) btDisconnect_Click(sender, e);
             Application.Exit();
         }
         private void chkStartup_Click(object sender, EventArgs e)
@@ -366,6 +402,12 @@ namespace COMToEthernet
         {
             try
             {
+                // Detect clients that vanished without closing the connection (power loss, unplugged cable)
+                client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                client.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 30);
+                client.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 5);
+                client.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+
                 using (NetworkStream stream = client.GetStream())
                 {
                     SafeUI(() =>
@@ -390,10 +432,7 @@ namespace COMToEthernet
                             break;
                         }
 
-                        SafeUI(() =>
-                        {
-                            txtTCPReceived.AppendText($"({data}) ");
-                        });
+                        AppendLog(txtTCPReceived, $"({data}) ");
 
                         // Log received TCP data
                         //Logger.Log($"TCP Received: {data}");
@@ -425,9 +464,14 @@ namespace COMToEthernet
         }
         private async Task SendRequest(TcpClient client, byte[] data, int count)
         {
+            long queuedAt = Environment.TickCount64;
             await _requestLock.WaitAsync();
             try
             {
+                // The client has given up on this request long ago. Sending it now would only delay the others
+                // and return an outdated reply
+                if (Environment.TickCount64 - queuedAt > 2L * _responseTimeout) return;
+
                 var response = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 bool otherClients;
                 lock (_serialPortWriteLock)
@@ -483,14 +527,20 @@ namespace COMToEthernet
                 if (actualRead <= 0) return;
 
                 // Add only the bytes actually read (lock to sync with OnTimedEvent)
+                int buffered;
                 lock (_bufferLock)
                 {
                     _buffer.AddRange(buffer.Take(actualRead));
+                    buffered = _buffer.Count;
                 }
 
-                // Reset and start the timer
-                _timer.Stop();
-                _timer.Start();
+                // Reset and start the timer. A device that never pauses would reset it forever,
+                // so once 4 KB is waiting let the running timer expire and forward the data
+                if (buffered < 4096 || !_timer.Enabled)
+                {
+                    _timer.Stop();
+                    _timer.Start();
+                }
             }
             catch (Exception ex)
             {
@@ -526,10 +576,7 @@ namespace COMToEthernet
                     {
 
                         string data = BitConverter.ToString(completeMessage).Replace("-", " ");
-                        SafeUI(() =>
-                        {
-                            txtCOMReceived.AppendText($"({data}) ");
-                        });
+                        AppendLog(txtCOMReceived, $"({data}) ");
 
                         // Create a snapshot to avoid collection modification
                         List<TcpClient> clientsCopy;
@@ -653,8 +700,17 @@ namespace COMToEthernet
             lock (_serialPortWriteLock)
             {
                 CloseSerialPort();
-                _serialPort.Open();
-                _serialStream = _serialPort.BaseStream;
+                try
+                {
+                    _serialPort.Open();
+                    _serialStream = _serialPort.BaseStream;
+                }
+                catch
+                {
+                    // Open() can fail after the device was opened, do not leave it half open
+                    CloseSerialPort();
+                    throw;
+                }
             }
         }
 
@@ -689,6 +745,23 @@ namespace COMToEthernet
                     _buffer.Clear();
                 }
             }
+        }
+
+        // Skips display lines when the UI cannot keep up. Queueing them all would exhaust the memory
+        private void AppendLog(TextBox textBox, string text)
+        {
+            if (Interlocked.Increment(ref _pendingLogLines) > 50)
+            {
+                Interlocked.Decrement(ref _pendingLogLines);
+                return;
+            }
+
+            SafeUI(() =>
+            {
+                Interlocked.Decrement(ref _pendingLogLines);
+                if (textBox.TextLength > 30000) textBox.Clear();
+                textBox.AppendText(text);
+            });
         }
 
         private void SafeUI(Action action)
