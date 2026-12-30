@@ -21,10 +21,6 @@ namespace COMToEthernet
                 _ => throw new ArgumentException($"Invalid parity: '{parity}'")
             };
         }
-        public static int GetMilliseconds(string? value, int defaultValue)
-        {
-            return int.TryParse(value, out int result) && result > 0 ? result : defaultValue;
-        }
         public static StopBits GetStopBits(string stopBits)
         {
             return stopBits == "1.5" ? StopBits.OnePointFive : (StopBits)Enum.Parse(typeof(StopBits), stopBits);

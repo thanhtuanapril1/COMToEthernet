@@ -21,12 +21,6 @@
         }
         "Entry"
         {
-        "MsmKey" = "8:_7F4DF56BC03E42BC989447C4F9D132EC"
-        "OwnerKey" = "8:_UNDEFINED"
-        "MsmSig" = "8:_UNDEFINED"
-        }
-        "Entry"
-        {
         "MsmKey" = "8:_A6507C0E66F84444A6EC80E2B5C72603"
         "OwnerKey" = "8:_UNDEFINED"
         "MsmSig" = "8:_UNDEFINED"
@@ -128,26 +122,6 @@
         }
         "File"
         {
-            "{1FB2D0AE-D3B9-43D4-B9DD-F88EC61E35DE}:_7F4DF56BC03E42BC989447C4F9D132EC"
-            {
-            "SourcePath" = "8:..\\COMToEthernet\\App.config"
-            "TargetName" = "8:App.config"
-            "Tag" = "8:"
-            "Folder" = "8:_A37A0A1CC2B34438A4D031ED9589A4FA"
-            "Condition" = "8:"
-            "Transitive" = "11:FALSE"
-            "Vital" = "11:TRUE"
-            "ReadOnly" = "11:FALSE"
-            "Hidden" = "11:FALSE"
-            "System" = "11:FALSE"
-            "Permanent" = "11:FALSE"
-            "SharedLegacy" = "11:FALSE"
-            "PackageAs" = "3:1"
-            "Register" = "3:1"
-            "Exclude" = "11:FALSE"
-            "IsDependency" = "11:FALSE"
-            "IsolateTo" = "8:"
-            }
             "{1FB2D0AE-D3B9-43D4-B9DD-F88EC61E35DE}:_A6507C0E66F84444A6EC80E2B5C72603"
             {
             "SourcePath" = "8:..\\COMToEthernet\\Resources\\PigIconRemoveBg.ico"
@@ -194,17 +168,6 @@
             "Property" = "8:AppDataFolder"
                 "Folders"
                 {
-                    "{9EF0B969-E518-4E46-987F-47570745A589}:_A37A0A1CC2B34438A4D031ED9589A4FA"
-                    {
-                    "Name" = "8:COMToEthernet"
-                    "AlwaysCreate" = "11:FALSE"
-                    "Condition" = "8:"
-                    "Transitive" = "11:FALSE"
-                    "Property" = "8:_934C2D28C6494129AAC58E37386D45A6"
-                        "Folders"
-                        {
-                        }
-                    }
                 }
             }
             "{3C67513D-01DD-4637-8A68-80971EB9504F}:_4DB87D94A3EA4E058D40E2FAC1AEBF6D"
@@ -257,15 +220,15 @@
         {
         "Name" = "8:Microsoft Visual Studio"
         "ProductName" = "8:COMToEthernetIns"
-        "ProductCode" = "8:{7993547A-A2DF-40D2-9EED-87181788722D}"
-        "PackageCode" = "8:{D675F2BA-80D5-4ED4-BB41-A3C4CD09AA18}"
+        "ProductCode" = "8:{B45FF848-A0A4-40A7-A140-07E68E6D0A09}"
+        "PackageCode" = "8:{FD0DA028-302D-411C-8858-4DD9BD4B29C4}"
         "UpgradeCode" = "8:{44622900-A061-4822-956A-94C2CA9F75AC}"
         "AspNetVersion" = "8:4.0.30319.0"
         "RestartWWWService" = "11:FALSE"
         "RemovePreviousVersions" = "11:TRUE"
         "DetectNewerInstalledVersion" = "11:TRUE"
         "InstallAllUsers" = "11:TRUE"
-        "ProductVersion" = "8:1.0.11"
+        "ProductVersion" = "8:1.1.0"
         "Manufacturer" = "8:TuanPham"
         "ARPHELPTELEPHONE" = "8:"
         "ARPHELPLINK" = "8:"

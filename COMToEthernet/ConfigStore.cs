@@ -1,69 +1,68 @@
-using System.Text;
-using System.Xml.Linq;
+﻿using System.Text;
 
 namespace COMToEthernet
 {
     public static class ConfigStore
     {
-        private static readonly string ConfigPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "COMToEthernet", "App.config");
+        private static readonly string ConfigDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "COMToEthernet");
+        private static readonly string ConfigPath = Path.Combine(ConfigDirectory, "appsettings.json");
         private static readonly string BackupPath = ConfigPath + ".bak";
-        private static readonly string DefaultPath = Path.Combine(AppContext.BaseDirectory, "COMToEthernet.dll.config");
 
-        // Falls back to the backup, then to the config shipped with the app, when App.config is missing, empty or corrupt
-        public static Dictionary<string, string> Load()
+        // Falls back to the backup, then to the defaults in AppSettings.
+        // warning is set when settings may have been lost
+        public static AppSettings Load(out string? warning)
         {
+            warning = null;
+            bool isFirstStart = !File.Exists(ConfigPath) && !File.Exists(BackupPath);
+
             var settings = Read(ConfigPath);
             if (settings != null)
             {
-                if (!AreEqual(settings, Read(BackupPath)))
+                if (settings.ToJson() != Read(BackupPath)?.ToJson())
                     TryWrite(BackupPath, settings);
                 return settings;
             }
 
-            string source = BackupPath;
+            // Keep the unreadable file, it may contain changes made by hand
+            try
+            {
+                if (File.Exists(ConfigPath)) File.Copy(ConfigPath, ConfigPath + ".invalid", true);
+            }
+            catch (Exception ex)
+            {
+                Logger.Log($"Cannot copy {ConfigPath}: {ex.Message}");
+            }
+
+            string source = "the backup";
             settings = Read(BackupPath);
             if (settings == null)
             {
-                source = DefaultPath;
-                settings = Read(DefaultPath);
-            }
-            if (settings == null)
-            {
-                Logger.Log("No usable configuration file found.");
-                return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                source = "the defaults";
+                // The user has to enter the real port, COM99 only shows what the name looks like
+                settings = new AppSettings { Channels = { new ChannelSettings { COMPort = "COM99" } } };
             }
 
-            Logger.Log($"App.config is missing or corrupt, restoring it from {source}.");
+            Logger.Log($"Created appsettings.json from {source}.");
+            if (!isFirstStart)
+                warning = $"appsettings.json was missing or invalid. Settings were restored from {source}, please check them.";
             TryWrite(ConfigPath, settings);
+            TryWrite(BackupPath, settings);
             return settings;
         }
 
-        // App.config and its backup are replaced one after the other, so at least one of them is always intact
-        public static void Save(Dictionary<string, string> settings)
+        // The file and its backup are replaced one after the other, so at least one of them is always intact
+        public static void Save(AppSettings settings)
         {
-            if (AreEqual(settings, Read(ConfigPath)))
-                return;
-
             Write(ConfigPath, settings);
             TryWrite(BackupPath, settings);
         }
 
-        private static Dictionary<string, string>? Read(string path)
+        private static AppSettings? Read(string path)
         {
             try
             {
-                if (!File.Exists(path))
-                    return null;
-
-                var settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var add in XDocument.Load(path).Descendants("appSettings").Elements("add"))
-                {
-                    string? key = add.Attribute("key")?.Value;
-                    if (key != null)
-                        settings[key] = add.Attribute("value")?.Value ?? string.Empty;
-                }
-                return settings.Count > 0 ? settings : null;
+                return File.Exists(path) ? AppSettings.FromFile(File.ReadAllText(path)) : null;
             }
             catch (Exception ex)
             {
@@ -72,32 +71,20 @@ namespace COMToEthernet
             }
         }
 
-        private static void Write(string path, Dictionary<string, string> settings)
+        private static void Write(string path, AppSettings settings)
         {
-            var doc = new XDocument(
-                new XElement("configuration",
-                    new XElement("appSettings",
-                        settings.Select(s => new XElement("add", new XAttribute("key", s.Key), new XAttribute("value", s.Value))))));
-
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            Directory.CreateDirectory(ConfigDirectory);
             string tempPath = path + ".tmp";
             using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                using (var writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true))
-                {
-                    doc.Save(writer);
-                }
+                stream.Write(Encoding.UTF8.GetBytes(settings.ToJson()));
                 // Force the data onto the disk before the rename, otherwise a power loss can leave an empty file behind
                 stream.Flush(true);
             }
-            // Keep the creation date: Windows Installer only leaves App.config alone during an upgrade
-            // when the file was modified after it was created
-            if (File.Exists(path))
-                File.SetCreationTimeUtc(tempPath, File.GetCreationTimeUtc(path));
             File.Move(tempPath, path, true);
         }
 
-        private static void TryWrite(string path, Dictionary<string, string> settings)
+        private static void TryWrite(string path, AppSettings settings)
         {
             try
             {
@@ -107,12 +94,6 @@ namespace COMToEthernet
             {
                 Logger.Log($"Cannot write {path}: {ex.Message}");
             }
-        }
-
-        private static bool AreEqual(Dictionary<string, string> a, Dictionary<string, string>? b)
-        {
-            return b != null && a.Count == b.Count
-                && a.All(s => b.TryGetValue(s.Key, out string? value) && value == s.Value);
         }
     }
 }
