@@ -2,11 +2,13 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- With CET the app crashes at startup (0x80131506) on Windows 10 without recent updates -->
+    <CETCompat>false</CETCompat>
   </PropertyGroup>
 
   <ItemGroup>
