@@ -94,6 +94,7 @@
         {
             GatewayState.Running => ("Running", AppTheme.StateRunning),
             GatewayState.Starting => ("Starting", AppTheme.TextSecondary),
+            GatewayState.NoReply => ("No reply", AppTheme.StateError),
             GatewayState.ComLost => ("COM lost", AppTheme.StateError),
             GatewayState.TcpPortBusy => ("TCP port busy", AppTheme.StateError),
             GatewayState.InvalidSettings => ("Invalid settings", AppTheme.StateError),

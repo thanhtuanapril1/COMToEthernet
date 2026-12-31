@@ -1,11 +1,12 @@
-﻿using System.IO.Ports;
+﻿using Microsoft.Win32;
+using System.IO.Ports;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 
 namespace COMToEthernet
 {
-    public enum GatewayState { Stopped, InvalidSettings, Starting, Running, ComLost, TcpPortBusy }
+    public enum GatewayState { Stopped, InvalidSettings, Starting, Running, NoReply, ComLost, TcpPortBusy }
 
     // Connects one COM port to one TCP port. Can be started once, a restart needs a new instance.
     // It never touches the UI: the dashboard reads the public properties
@@ -28,6 +29,18 @@ namespace COMToEthernet
         private TcpClient? _requestClient;
         private long _requestTime;
         private TaskCompletionSource? _responseReceived;
+        // Requests since the last data from the COM port. Both are guarded by _clientsLock
+        private int _unansweredRequests;
+        private long _firstUnansweredTime;
+        private volatile bool _noReply;
+        // For the log only, guarded by _clientsLock
+        private DateTime? _lastDataTime;
+        private int _requestCount;
+        private int _messageCount;
+        private long _byteCount;
+        private readonly Dictionary<SerialError, int> _lineErrors = new Dictionary<SerialError, int>();
+        private long _statisticsTime;
+        private long _lineErrorsTime;
         private readonly CancellationTokenSource _stop = new CancellationTokenSource();
         private volatile bool _stopped;
         private volatile GatewayState _state = GatewayState.Stopped;
@@ -44,7 +57,9 @@ namespace COMToEthernet
             get
             {
                 if (_stopped) return GatewayState.Stopped;
-                return _state == GatewayState.Running && !_serialPort.IsOpen ? GatewayState.ComLost : _state;
+                if (_state != GatewayState.Running) return _state;
+                if (!_serialPort.IsOpen) return GatewayState.ComLost;
+                return _noReply ? GatewayState.NoReply : GatewayState.Running;
             }
         }
         // False until Stop() has released the ports
@@ -77,10 +92,13 @@ namespace COMToEthernet
             _serialPort.StopBits = MyHelper.GetStopBits(Settings.StopBits);
             _serialPort.WriteTimeout = 1000; // 1 second — prevents infinite hang on blocked serial port
             _serialPort.DataReceived += DataReceivedHandler;
+            _serialPort.ErrorReceived += ErrorReceivedHandler;
             _timer.Interval = Settings.FrameTimeout;
             _timer.Elapsed += OnTimedEvent;
             _timer.AutoReset = false;
 
+            Log($"Starting with {Settings}");
+            _statisticsTime = Environment.TickCount64;
             _state = GatewayState.Starting;
             Task.Run(KeepRunning);
         }
@@ -124,10 +142,11 @@ namespace COMToEthernet
                     lock (_serialPortWriteLock)
                     {
                         if (_stopped) return;
-                        if (!IsSerialPortAlive())
+                        bool alive = IsSerialPortAlive();
+                        if (!alive || IsReplyMissing())
                         {
                             OpenSerialPort();
-                            Log("COM port opened.");
+                            if (!alive) Log($"COM port opened, device {GetDeviceName()}.");
                         }
                     }
                     lastComError = null;
@@ -156,6 +175,7 @@ namespace COMToEthernet
                     if (_stopped) return;
                     _state = lastTcpError != null ? GatewayState.TcpPortBusy : GatewayState.Running;
                 }
+                LogStatistics();
 
                 try
                 {
@@ -214,8 +234,10 @@ namespace COMToEthernet
 
         private async Task HandleClient(TcpClient client)
         {
+            EndPoint? address = null;
             try
             {
+                address = client.Client.RemoteEndPoint;
                 // Detect clients that vanished without closing the connection (power loss, unplugged cable)
                 client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
                 client.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 30);
@@ -237,7 +259,7 @@ namespace COMToEthernet
             catch (Exception ex)
             {
                 // If we stopped intentionally, the ReadAsync abort is expected — not a real error
-                if (!_stopped) ReportError($"Client error: {ex.Message}");
+                if (!_stopped) ReportError($"Client {address} error: {ex.Message}");
             }
 
             // After finishing with a client:
@@ -284,6 +306,8 @@ namespace COMToEthernet
                         _requestClient = client;
                         _requestTime = Environment.TickCount64;
                         _responseReceived = response;
+                        if (_unansweredRequests++ == 0) _firstUnansweredTime = _requestTime;
+                        _requestCount++;
                         otherClients = _connectedClients.Count > 1;
                     }
                     _serialPort.Write(data, 0, count);
@@ -364,6 +388,16 @@ namespace COMToEthernet
                 List<TcpClient> clientsCopy;
                 lock (_clientsLock)
                 {
+                    _unansweredRequests = 0;
+                    if (_noReply)
+                    {
+                        _noReply = false;
+                        Log($"COM port replies again, last data before that: {FormatTime(_lastDataTime)}.");
+                    }
+                    _lastDataTime = DateTime.Now;
+                    _messageCount++;
+                    _byteCount += completeMessage.Length;
+
                     clientsCopy = _connectedClients.ToList();
 
                     // A reply goes only to the client that asked. Data the device sends on its own goes to everyone
@@ -420,6 +454,29 @@ namespace COMToEthernet
             }
         }
 
+        // The driver or a USB adapter can stop delivering data while the port stays open and accepts every request.
+        // Reopening the port can help, but a hung adapter may have to be replugged or disabled and enabled in Windows
+        private bool IsReplyMissing()
+        {
+            int requests;
+            string lastData;
+            lock (_clientsLock)
+            {
+                long silence = Environment.TickCount64 - _firstUnansweredTime;
+                if (_unansweredRequests < 3 || silence < Math.Max(30000, 3 * Settings.ResponseTimeout)) return false;
+                requests = _unansweredRequests;
+                _unansweredRequests = 0;
+                lastData = FormatTime(_lastDataTime);
+            }
+
+            // Bytes still waiting mean that the device did answer and the driver did not report it
+            // Unsent bytes mean that the driver no longer sends the requests
+            ReportError($"No reply to the last {requests} requests, reopening the COM port. Last data: {lastData}, " +
+                $"{_serialPort.BytesToRead} bytes waiting, {_serialPort.BytesToWrite} bytes unsent, device {GetDeviceName()}.", !_noReply);
+            _noReply = true;
+            return true;
+        }
+
         private void OpenSerialPort()
         {
             lock (_serialPortWriteLock)
@@ -469,6 +526,62 @@ namespace COMToEthernet
                 {
                     _buffer.Clear();
                 }
+            }
+        }
+
+        // Frame and parity errors come from noise, bad wiring or wrong settings, overruns from the PC
+        private void ErrorReceivedHandler(object sender, SerialErrorReceivedEventArgs e)
+        {
+            lock (_clientsLock)
+            {
+                _lineErrors[e.EventType] = _lineErrors.GetValueOrDefault(e.EventType) + 1;
+            }
+        }
+
+        // Line errors are logged at most once a minute, the traffic once an hour
+        private void LogStatistics()
+        {
+            string? lineErrors = null;
+            string? traffic = null;
+            lock (_clientsLock)
+            {
+                long now = Environment.TickCount64;
+                if (_lineErrors.Count > 0 && now - _lineErrorsTime >= 60000)
+                {
+                    lineErrors = string.Join(", ", _lineErrors.Select(x => $"{x.Key} {x.Value}"));
+                    _lineErrors.Clear();
+                    _lineErrorsTime = now;
+                }
+                if (now - _statisticsTime >= 3600000)
+                {
+                    traffic = $"{_requestCount} requests, {_messageCount} messages from COM ({_byteCount} bytes), " +
+                        $"last at {FormatTime(_lastDataTime)}, {_connectedClients.Count} clients";
+                    _requestCount = 0;
+                    _messageCount = 0;
+                    _byteCount = 0;
+                    _statisticsTime = now;
+                }
+            }
+            if (lineErrors != null) Log($"COM line errors: {lineErrors}.");
+            if (traffic != null) Log($"Last hour: {State}, {traffic}.");
+        }
+
+        private static string FormatTime(DateTime? time)
+        {
+            return time?.ToString("yyyy-MM-dd HH:mm:ss") ?? "never";
+        }
+
+        // For example \Device\USBSER000: tells which driver serves the port
+        private string GetDeviceName()
+        {
+            try
+            {
+                using var key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DEVICEMAP\SERIALCOMM");
+                return key?.GetValueNames().FirstOrDefault(n => Settings.COMPort.Equals(key.GetValue(n) as string, StringComparison.OrdinalIgnoreCase)) ?? "not found";
+            }
+            catch (Exception ex)
+            {
+                return $"unknown ({ex.Message})";
             }
         }
 

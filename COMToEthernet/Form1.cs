@@ -93,6 +93,11 @@ namespace COMToEthernet
                 e.Cancel = true; // Cancel the default close behavior
                 this.WindowState = FormWindowState.Minimized; // Minimize the form
             }
+            else
+            {
+                // No such line before the next start: the app crashed, was killed or the PC lost power
+                Logger.Log($"App closed ({e.CloseReason}).");
+            }
         }
         private void notifyIcon1_MouseDoubleClick(object sender, MouseEventArgs e)
         {

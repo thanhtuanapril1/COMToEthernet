@@ -52,6 +52,7 @@ namespace COMToEthernet
 
             // Start the main form
             Logger.DeleteOldLogs(365);
+            Logger.Log($"App {typeof(Program).Assembly.GetName().Version!.ToString(3)} started on {Environment.OSVersion.VersionString}.");
             var form = new Form1();
             ThreadPool.RegisterWaitForSingleObject(showWindow, (_, _) => form.ShowWindow(), null, Timeout.Infinite, false);
             Application.Run(form);
